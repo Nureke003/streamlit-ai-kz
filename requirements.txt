@@ -1,20 +1,8 @@
 streamlit
-sqlite3
-datetime, timedelta
-hashlib
-random
-json
-numpy
 pandas
-os
-io
-base64
-string
-time
-matplotlib.pyplot
-traceback
-tempfile
-pathlib 
-plotly.graph_objects
-plotly.express
-uuid 
+numpy
+matplotlib
+plotly
+openpyxl
+pillow
+protobuf==3.20.3
