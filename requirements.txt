@@ -1,0 +1,8 @@
+streamlit>=1.51
+pandas
+numpy
+matplotlib
+plotly
+openpyxl
+pillow
+protobuf==3.20.3
