@@ -1,8 +1,7 @@
-streamlit>=1.51
+streamlit[pdf]>=1.69
 pandas
 numpy
 matplotlib
 plotly
 openpyxl
 pillow
-protobuf==3.20.3
