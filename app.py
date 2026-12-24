@@ -502,13 +502,7 @@ def preview_file(file_data, file_type, file_name):
             st.image(file_data, caption=file_name, use_container_width=True)
         
         elif file_type == 'application/pdf':
-            base64_pdf = base64.b64encode(file_data).decode('utf-8')
-            pdf_display = f'''
-            <div style="height: 600px; overflow: auto; border: 1px solid #ddd; border-radius: 5px; padding: 10px;">
-                <iframe src="data:application/pdf;base64,{base64_pdf}" width="100%" height="580px"></iframe>
-            </div>
-            '''
-            st.markdown(pdf_display, unsafe_allow_html=True)
+            st.pdf(file_data, height=600)
             
             st.download_button(
                 label="📥 PDF файлды жүктеп алу",
@@ -555,13 +549,7 @@ def display_file_preview(file_data, file_type, file_name):
         
         elif file_type == 'application/pdf':
             st.info(f"📄 PDF файл: {file_name}")
-            base64_pdf = base64.b64encode(file_data).decode('utf-8')
-            pdf_display = f'''
-            <div style="height: 500px; overflow: auto;">
-                <iframe src="data:application/pdf;base64,{base64_pdf}" width="100%" height="480px"></iframe>
-            </div>
-            '''
-            st.markdown(pdf_display, unsafe_allow_html=True)
+            st.pdf(file_data, height=600)
         
         else:
             st.info(f"📁 Файл: {file_name} ({file_type})")
