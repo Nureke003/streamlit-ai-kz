@@ -508,7 +508,7 @@ def preview_file(file_data, file_type, file_name):
                 label="📥 PDF файлды жүктеп алу",
                 data=file_data,
                 file_name=file_name,
-                mime=file_type
+                mime="application/octet-stream"
             )
         
         elif file_type == 'text/plain' or file_name.endswith('.txt'):
@@ -530,7 +530,7 @@ def preview_file(file_data, file_type, file_name):
                 label="📥 Файлды жүктеп алу",
                 data=file_data,
                 file_name=file_name,
-                mime=file_type
+                mime="application/octet-stream"
             )
         
         try:
@@ -559,7 +559,7 @@ def display_file_preview(file_data, file_type, file_name):
             label="📥 Файлды жүктеп алу",
             data=file_data,
             file_name=file_name,
-            mime=file_type,
+            mime="application/octet-stream",
             use_container_width=True
         )
 @owned('teacher', None)
@@ -2805,7 +2805,7 @@ def show_bzb_tasks_teacher():
                         label="📥 Жүктеп алу",
                         data=task_data['data'],
                         file_name=f"{task_data['name']}.{file_extension}",
-                        mime=task_data['type'],
+                        mime="application/octet-stream",
                         key=f"download_{task['id']}"
                     )
             
@@ -3063,7 +3063,7 @@ def show_unified_assigned_tasks():
                         label="📥 Жүктеп алу",
                         data=task_file['data'],
                         file_name=task_file['filename'],
-                        mime=task_file['type'],
+                        mime="application/octet-stream",
                         key=f"task_dl_{task['id']}"
                     )
                 
@@ -3084,7 +3084,7 @@ def show_unified_assigned_tasks():
                         label="📥 Жүктеп алу",
                         data=answer_file['data'],
                         file_name=answer_file['filename'],
-                        mime=answer_file['type'],
+                        mime="application/octet-stream",
                         key=f"answer_dl_{task['id']}"
                     )
                 
@@ -3247,7 +3247,7 @@ def show_visual_materials_teacher():
                     label="📥 Жүктеп алу",
                     data=file['data'],
                     file_name=file['name'],
-                    mime=file['type'],
+                    mime="application/octet-stream",
                     key=f"download_{file['id']}"
                 )
             
@@ -3919,7 +3919,7 @@ def show_student_my_tasks():
                         label="📥 Жүктеп алу",
                         data=task_file_info['data'],
                         file_name=task_file_info['filename'],
-                        mime=task_file_info.get('content_type', 'application/octet-stream'),
+                        mime="application/octet-stream",
                         key=f"download_task_{task_id}_{idx}"
                     )
             
@@ -3948,7 +3948,7 @@ def show_student_my_tasks():
                         label="📥 Жауап файлын жүктеп алу",
                         data=answer_file_info['data'],
                         file_name=answer_file_info['filename'],
-                        mime=answer_file_info.get('content_type', 'application/octet-stream'),
+                        mime="application/octet-stream",
                         key=f"download_answer_{task_id}_{idx}"
                     )
                 
@@ -4029,7 +4029,7 @@ def show_student_bzb_tasks():
                         label="📥 Жүктеп алу",
                         data=file_data['data'],
                         file_name=file_data['filename'],
-                        mime=file_data['content_type'],
+                        mime="application/octet-stream",
                         key=f"download_bzb_{task['id']}_{idx}",
                         use_container_width=True
                     )
@@ -4080,7 +4080,7 @@ def show_student_visual_materials():
                         label="📥 Жүктеп алу",
                         data=file_data['data'],
                         file_name=file_data['filename'],
-                        mime=file_data['content_type'],
+                        mime="application/octet-stream",
                         key=f"download_vis_{material['id']}_{idx}",
                         use_container_width=True
                     )
