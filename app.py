@@ -17,6 +17,8 @@ import traceback
 import tempfile
 from pathlib import Path
 import uuid 
+import functools
+import html
 
 try:
     import plotly.graph_objects as go
@@ -218,73 +220,97 @@ def init_db():
     print("✅ Дерекқор сәтті бастапқыланды!")
 
 # ============ СЕССИЯ БАСҚАРУ ============
-USER_SESSION_FILE = "user_session.json"
-STUDENT_SESSION_FILE = "student_session.json"
+# Кім кіргені тек st.session_state ішінде сақталады (әр браузер қойындысында бөлек).
+# Серверде ортақ сессия файлы қолданылмайды.
 
-def save_user_session(user):
+def _fetch_one(query, params):
+    conn = sqlite3.connect('ai_qazaq_teachers.db')
     try:
-        with open(USER_SESSION_FILE, "w", encoding="utf-8") as f:
-            json.dump({
-                "id": user[0],
-                "username": user[1],
-                "full_name": user[2],
-                "school": user[3],
-                "city": user[4]
-            }, f, ensure_ascii=False)
-    except Exception as e:
-        print(f"❌ Сессияны сақтау қатесі: {e}")
+        return conn.execute(query, params).fetchone()
+    finally:
+        conn.close()
 
-def load_user_session():
-    if os.path.exists(USER_SESSION_FILE):
-        try:
-            with open(USER_SESSION_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            return (data["id"], data["username"], data["full_name"], data["school"], data["city"])
-        except:
-            return None
+def refresh_current_account():
+    """Ағымдағы сессия иесінің деректерін базадан user_id бойынша жаңарту"""
+    if not st.session_state.get('is_authenticated'):
+        st.session_state.is_authenticated = False
+        return
+    if st.session_state.get('is_student'):
+        row = None
+        if st.session_state.get('student'):
+            row = _fetch_one(
+                """SELECT s.id, s.full_name, s.student_code, s.class_id, c.name,
+                          c.subject, s.grade_points, s.academic_performance
+                   FROM students s
+                   JOIN classes c ON s.class_id = c.id
+                   JOIN student_logins sl ON sl.student_id = s.id
+                   WHERE s.id = ?""", (st.session_state.student[0],))
+        key = 'student'
+    else:
+        row = None
+        if st.session_state.get('user'):
+            row = _fetch_one("SELECT id, username, full_name, school, city FROM teachers WHERE id = ?",
+                             (st.session_state.user[0],))
+        key = 'user'
+    if row:
+        st.session_state[key] = row
+    else:
+        st.session_state.clear()
+        st.rerun()
+
+# ============ ҚОЛЖЕТІМДІЛІКТІ ТЕКСЕРУ ============
+def _teacher_id():
+    if st.session_state.get('is_authenticated') and not st.session_state.get('is_student'):
+        user = st.session_state.get('user')
+        return user[0] if user else None
     return None
 
-def save_student_session(student):
-    try:
-        with open(STUDENT_SESSION_FILE, "w", encoding="utf-8") as f:
-            json.dump({
-                "id": student[0],
-                "full_name": student[1],
-                "student_code": student[2],
-                "class_id": student[3],
-                "class_name": student[4],
-                "subject": student[5],
-                "grade_points": student[6],
-                "academic_performance": student[7] if len(student) > 7 else "Орташа"
-            }, f, ensure_ascii=False)
-    except Exception as e:
-        print(f"❌ Студент сессиясын сақтау қатесі: {e}")
-
-def load_student_session():
-    if os.path.exists(STUDENT_SESSION_FILE):
-        try:
-            with open(STUDENT_SESSION_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            return (data["id"], data["full_name"], data["student_code"], 
-                    data["class_id"], data["class_name"], data["subject"],
-                    data["grade_points"], data["academic_performance"])
-        except:
-            return None
+def _student():
+    if st.session_state.get('is_authenticated') and st.session_state.get('is_student'):
+        return st.session_state.get('student')
     return None
 
-def clear_user_session():
-    if os.path.exists(USER_SESSION_FILE):
-        try:
-            os.remove(USER_SESSION_FILE)
-        except:
-            pass
+_TEACHER_RULES = {
+    'teacher': "SELECT 1 FROM teachers WHERE id = ? AND id = ?",
+    'class': "SELECT 1 FROM classes WHERE id = ? AND teacher_id = ?",
+    'student': "SELECT 1 FROM students s JOIN classes c ON s.class_id = c.id WHERE s.id = ? AND c.teacher_id = ?",
+    'login': """SELECT 1 FROM student_logins l JOIN students s ON l.student_id = s.id
+                JOIN classes c ON s.class_id = c.id WHERE l.id = ? AND c.teacher_id = ?""",
+    'task': "SELECT 1 FROM student_tasks WHERE id = ? AND teacher_id = ?",
+    'bzb': "SELECT 1 FROM bzb_tasks WHERE id = ? AND teacher_id = ?",
+    'file': "SELECT 1 FROM visual_materials WHERE id = ? AND teacher_id = ?",
+}
 
-def clear_student_session():
-    if os.path.exists(STUDENT_SESSION_FILE):
-        try:
-            os.remove(STUDENT_SESSION_FILE)
-        except:
-            pass
+# Оқушыға рұқсат етілетіндер: (сұрау, student кортежіндегі параметр индексі)
+_STUDENT_RULES = {
+    'student': ("SELECT 1 FROM students WHERE id = ? AND id = ?", 0),
+    'class': ("SELECT 1 FROM classes WHERE id = ? AND id = ?", 3),
+    'task': ("SELECT 1 FROM student_tasks WHERE id = ? AND student_id = ?", 0),
+    'bzb': ("SELECT 1 FROM bzb_tasks WHERE id = ? AND class_id = ?", 3),
+    'file': ("""SELECT 1 FROM visual_materials v JOIN classes c ON c.teacher_id = v.teacher_id
+                WHERE v.id = ? AND c.id = ?""", 3),
+}
+
+def can_access(kind, obj_id, student_allowed=False):
+    teacher_id = _teacher_id()
+    if teacher_id is not None:
+        return _fetch_one(_TEACHER_RULES[kind], (obj_id, teacher_id)) is not None
+    student = _student()
+    if student_allowed and student and kind in _STUDENT_RULES:
+        query, index = _STUDENT_RULES[kind]
+        return _fetch_one(query, (obj_id, student[index])) is not None
+    return False
+
+def owned(kind, denied, student_allowed=False):
+    """Функцияның бірінші аргументі ағымдағы пайдаланушыға тиесілі болуы керек"""
+    def wrap(func):
+        @functools.wraps(func)
+        def inner(obj_id, *args, **kwargs):
+            if not can_access(kind, obj_id, student_allowed):
+                return denied
+            return func(obj_id, *args, **kwargs)
+        return inner
+    return wrap
 
 # ============ ОРТАҚ ФУНКЦИЯЛАР ============
 def hash_password(password):
@@ -432,6 +458,7 @@ def display_file_preview(file_data, file_type, file_name):
             mime=file_type,
             use_container_width=True
         )
+@owned('teacher', None)
 def get_teacher_profile(teacher_id):
     """Мұғалімнің толық профилін алу"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -444,6 +471,7 @@ def get_teacher_profile(teacher_id):
                 'email': result[3] or '', 'school': result[4], 'city': result[5]}
     return None
 
+@owned('teacher', (False, "Рұқсат жоқ"))
 def update_teacher_profile(teacher_id, full_name, email, school, city):
     """Мұғалім профилін жаңарту"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -458,6 +486,7 @@ def update_teacher_profile(teacher_id, full_name, email, school, city):
     finally:
         conn.close()
 
+@owned('teacher', (False, "Рұқсат жоқ"))
 def update_teacher_username(teacher_id, old_username, new_username):
     """Пайдаланушы атын өзгерту"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -479,6 +508,7 @@ def update_teacher_username(teacher_id, old_username, new_username):
     finally:
         conn.close()
 
+@owned('teacher', (False, "Рұқсат жоқ"))
 def update_teacher_password(teacher_id, old_password, new_password):
     """Мұғалімнің құпия сөзін өзгерту"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -639,6 +669,7 @@ def add_class(teacher_id, name, subject, grade_level, description):
     finally:
         conn.close()
 
+@owned('class', False)
 def delete_class(class_id):
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
     c = conn.cursor()
@@ -655,6 +686,7 @@ def delete_class(class_id):
     finally:
         conn.close()
 
+@owned('class', [])
 def get_students_by_class(class_id):
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
     c = conn.cursor()
@@ -668,6 +700,7 @@ def get_students_by_class(class_id):
     finally:
         conn.close()
 
+@owned('class', False)
 def add_student(class_id, full_name, student_code, grade_points, academic_performance):
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
     c = conn.cursor()
@@ -704,6 +737,7 @@ def add_student(class_id, full_name, student_code, grade_points, academic_perfor
     finally:
         conn.close()
 
+@owned('student', False)
 def delete_student(student_id):
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
     c = conn.cursor()
@@ -718,6 +752,7 @@ def delete_student(student_id):
     finally:
         conn.close()
 
+@owned('student', (False, "Рұқсат жоқ"))
 def register_student_login(student_id, username, password):
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
     c = conn.cursor()
@@ -752,6 +787,7 @@ def register_student_login(student_id, username, password):
     finally:
         conn.close()
 
+@owned('student', [])
 def get_student_logins(student_id):
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
     c = conn.cursor()
@@ -760,6 +796,7 @@ def get_student_logins(student_id):
     conn.close()
     return logins
 
+@owned('login', False)
 def update_student_password(login_id, new_password):
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
     c = conn.cursor()
@@ -777,6 +814,7 @@ def update_student_password(login_id, new_password):
     finally:
         conn.close()
 
+@owned('login', False)
 def delete_student_login(login_id):
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
     c = conn.cursor()
@@ -790,6 +828,7 @@ def delete_student_login(login_id):
     finally:
         conn.close()
 
+@owned('teacher', False)
 def save_file_to_db(teacher_id, file_name, file_data, category):
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
     c = conn.cursor()
@@ -841,6 +880,7 @@ def get_saved_files(teacher_id):
     finally:
         conn.close()
 
+@owned('file', False)
 def delete_file(file_id):
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
     c = conn.cursor()
@@ -854,6 +894,7 @@ def delete_file(file_id):
     finally:
         conn.close()
 
+@owned('file', None, student_allowed=True)
 def get_visual_material(file_id):
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
     c = conn.cursor()
@@ -878,7 +919,10 @@ def get_visual_material(file_id):
     finally:
         conn.close()
 
+@owned('teacher', False)
 def save_bzb_task(teacher_id, class_id, task_name, task_file, file_type, completion_rate, difficulty_level):
+    if not (can_access('class', class_id)):
+        return False
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
     c = conn.cursor()
     try:
@@ -959,6 +1003,7 @@ def get_bzb_tasks(teacher_id):
     finally:
         conn.close()
 
+@owned('bzb', None, student_allowed=True)
 def get_bzb_task(task_id):
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
     c = conn.cursor()
@@ -984,6 +1029,7 @@ def get_bzb_task(task_id):
     finally:
         conn.close()
 
+@owned('bzb', False)
 def delete_bzb_task(task_id):
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
     c = conn.cursor()
@@ -1043,6 +1089,7 @@ def student_login(username, password):
         return None
     finally:
         conn.close()
+@owned('student', [], student_allowed=True)
 def get_student_tasks_from_db(student_id):
     """Дерекқордан оқушы тапсырмаларын алу - ТҮЗЕТІЛГЕН"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -1144,6 +1191,7 @@ def get_student_tasks_from_db(student_id):
     finally:
         conn.close()
         
+@owned('task', False, student_allowed=True)
 def submit_student_answer_with_file(task_id, answer_text, uploaded_file):
     """Файлмен жауап жіберу"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -1201,6 +1249,7 @@ def submit_student_answer_with_file(task_id, answer_text, uploaded_file):
     finally:
         conn.close()
 
+@owned('task', None, student_allowed=True)
 def download_task_file(task_id):
     """Тапсырма файлын жүктеп алу"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -1247,6 +1296,7 @@ def download_task_file(task_id):
     finally:
         conn.close()
 
+@owned('task', None, student_allowed=True)
 def download_student_answer_file(task_id):
     """Оқушының жіберген жауап файлын жүктеп алу"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -1286,6 +1336,7 @@ def download_student_answer_file(task_id):
     finally:
         conn.close()
 
+@owned('class', [], student_allowed=True)
 def get_student_bzb_tasks(class_id):
     """БЖБ тапсырмаларын алу"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -1319,6 +1370,7 @@ def get_student_bzb_tasks(class_id):
     finally:
         conn.close()
 
+@owned('bzb', None, student_allowed=True)
 def download_bzb_task(task_id):
     """БЖБ тапсырмасын жүктеп алу"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -1352,6 +1404,7 @@ def download_bzb_task(task_id):
     finally:
         conn.close()
 
+@owned('class', [], student_allowed=True)
 def get_class_visual_materials(class_id):
     """Көрнекілік материалдарын алу"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -1386,6 +1439,7 @@ def get_class_visual_materials(class_id):
     finally:
         conn.close()
 
+@owned('file', None, student_allowed=True)
 def download_visual_material(file_id):
     """Көрнекілік файлын жүктеп алу"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -1419,6 +1473,7 @@ def download_visual_material(file_id):
     finally:
         conn.close()
 
+@owned('student', {'grade_points': 0, 'academic_performance': 'Орташа'}, student_allowed=True)
 def get_student_grades(student_id):
     """Оқушының бағаларын алу"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -1446,6 +1501,7 @@ def get_student_grades(student_id):
     finally:
         conn.close()
 
+@owned('student', (False, "Рұқсат жоқ"), student_allowed=True)
 def update_student_password_in_db(student_id, old_password, new_password):
     """Құпия сөзді өзгерту"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -1478,8 +1534,11 @@ def update_student_password_in_db(student_id, old_password, new_password):
 
 # ============ БІРІКТІРІЛГЕН ТАПСЫРМА ФУНКЦИЯЛАРЫ (МҰҒАЛІМ) ============
 
+@owned('teacher', (False, "Рұқсат жоқ"))
 def save_unified_student_task(teacher_id, student_id, class_id, task_data):
     """Жаңа тапсырманы сақтау"""
+    if not (can_access('class', class_id) and can_access('student', student_id)):
+        return (False, "Рұқсат жоқ")
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
     c = conn.cursor()
     
@@ -1623,6 +1682,7 @@ def get_unified_student_tasks_by_teacher(teacher_id):
     finally:
         conn.close()
 
+@owned('task', (False, "Рұқсат жоқ"))
 def update_unified_task_status(task_id, new_status, feedback=None, score=None):
     """Тапсырма статусын жаңарту"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -1656,6 +1716,7 @@ def update_unified_task_status(task_id, new_status, feedback=None, score=None):
     finally:
         conn.close()
 
+@owned('task', (False, "Рұқсат жоқ"))
 def delete_unified_task(task_id):
     """Тапсырманы жою"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -1671,6 +1732,7 @@ def delete_unified_task(task_id):
     finally:
         conn.close()
 
+@owned('task', None, student_allowed=True)
 def get_unified_task_file(task_id, file_type='task'):
     """Тапсырма немесе жауап файлын алу"""
     conn = sqlite3.connect('ai_qazaq_teachers.db', check_same_thread=False)
@@ -1913,7 +1975,6 @@ def show_teacher_login():
                         st.session_state.user = user
                         st.session_state.is_authenticated = True
                         st.session_state.is_student = False
-                        save_user_session(user)
                         st.success(f"🎉 {t['welcome']}, {user[2]}!")
                         time.sleep(1)
                         st.rerun()
@@ -1987,7 +2048,6 @@ def show_student_login():
                         st.session_state.student = student
                         st.session_state.is_authenticated = True
                         st.session_state.is_student = True
-                        save_student_session(student)
                         st.success(f"🎉 Қош келдің, {student[1]}!")
                         time.sleep(1)
                         st.rerun()
@@ -2013,8 +2073,8 @@ def show_teacher_dashboard():
     with st.sidebar:
         st.markdown(f"""
         <div style='text-align: center; margin-bottom: 20px;'>
-            <h3>👤 {st.session_state.user[2]}</h3>
-            <p>{st.session_state.user[3]}, {st.session_state.user[4]}</p>
+            <h3>👤 {html.escape(str(st.session_state.user[2]))}</h3>
+            <p>{html.escape(str(st.session_state.user[3]))}, {html.escape(str(st.session_state.user[4]))}</p>
         </div>
         """, unsafe_allow_html=True)
         
@@ -2041,7 +2101,6 @@ def show_teacher_dashboard():
         st.session_state.language = 'kk' if lang == "Қазақша" else 'ru'
         
         if st.button(f"🚪 {t['logout']}", use_container_width=True):
-            clear_user_session()
             st.session_state.clear()
             st.success("✅ Сіз жүйеден шықтыңыз!")
             time.sleep(1)
@@ -2101,7 +2160,6 @@ def show_my_profile():
                 success, msg = update_teacher_profile(teacher_id, full_name, email, school, city)
                 if success:
                     updated_user = (teacher_id, profile['username'], full_name, school, city)
-                    save_user_session(updated_user)
                     st.session_state.user = updated_user
                     st.success(f"✅ {msg}")
                     st.rerun()
@@ -2129,7 +2187,6 @@ def show_my_profile():
                     success, msg = update_teacher_username(teacher_id, profile['username'], new_username)
                     if success:
                         updated_user = (teacher_id, new_username, profile['full_name'], profile['school'], profile['city'])
-                        save_user_session(updated_user)
                         st.session_state.user = updated_user
                         st.success(f"✅ {msg}")
                         st.info("⚠️ Келесі кіру кезінде жаңа логинмен кіріңіз!")
@@ -3547,7 +3604,7 @@ def show_student_dashboard_portal():
     <div style="background: linear-gradient(135deg, #00b09b, #96c93d); 
                 padding: 1rem; border-radius: 10px; color: white; margin-bottom: 20px;">
         <h2 style="margin: 0; text-align: center;">🎒 ОҚУШЫ ПОРТАЛЫ</h2>
-        <p style="margin: 0; text-align: center; font-size: 1rem;">{student[1]} - {student[4]}</p>
+        <p style="margin: 0; text-align: center; font-size: 1rem;">{html.escape(str(student[1]))} - {html.escape(str(student[4]))}</p>
     </div>
     """, unsafe_allow_html=True)
     
@@ -3604,7 +3661,6 @@ def show_student_dashboard_portal():
                 st.rerun()
         with col2:
             if st.button("🚪 Шығу", use_container_width=True):
-                clear_student_session()
                 st.session_state.clear()
                 st.success("✅ Шықтыңыз")
                 time.sleep(1)
@@ -4154,23 +4210,8 @@ def main():
     </style>
     """, unsafe_allow_html=True)
     
-    # Сессияны тексеру
-    user_session = load_user_session()
-    student_session = load_student_session()
-    
-    # Сессияны баптау
-    if user_session:
-        st.session_state.user = user_session
-        st.session_state.is_authenticated = True
-        st.session_state.is_student = False
-        st.session_state.selected_role = "teacher"
-    elif student_session:
-        st.session_state.student = student_session
-        st.session_state.is_authenticated = True
-        st.session_state.is_student = True
-        st.session_state.selected_role = "student"
-    else:
-        st.session_state.is_authenticated = False
+    # Сессияны тексеру (тек осы пайдаланушының сессиясы)
+    refresh_current_account()
     
     # Навигация
     if not st.session_state.is_authenticated:
@@ -4214,4 +4255,4 @@ def check_student_tasks_directly():
         conn.close()
         
 if __name__ == "__main__":
-    main()  
+    main()
