@@ -19,6 +19,7 @@ from pathlib import Path
 import uuid 
 import functools
 import secrets
+import mimetypes
 import html
 
 try:
@@ -416,6 +417,24 @@ def hash_password(password):
 def generate_random_password(length=8):
     characters = string.ascii_letters + string.digits
     return ''.join(random.choice(characters) for _ in range(length))
+
+FILE_EXTENSIONS = {
+    'application/msword': '.doc',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+    'application/vnd.ms-excel': '.xls',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
+    'application/vnd.ms-powerpoint': '.ppt',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+    'application/pdf': '.pdf',
+    'image/jpeg': '.jpg',
+    'image/png': '.png',
+    'text/plain': '.txt',
+    'application/zip': '.zip',
+    'application/x-zip-compressed': '.zip',
+}
+
+def file_extension(file_type):
+    return FILE_EXTENSIONS.get(file_type) or mimetypes.guess_extension(file_type or '') or '.bin'
 
 def get_file_extension(file_type):
     if '/' in file_type:
@@ -1354,14 +1373,14 @@ def download_task_file(task_id):
     
     try:
         c.execute("""
-            SELECT task_name, task_file, task_file_type, task_file_size 
+            SELECT task_name, task_file, task_file_type, task_file_size, task_file_name 
             FROM student_tasks 
             WHERE id = ?
         """, (task_id,))
         
         result = c.fetchone()
         if result and result[1]:
-            task_name, task_file, file_type, file_size = result
+            task_name, task_file, file_type, file_size, original_name = result
             
             safe_filename = "".join(c for c in task_name if c.isalnum() or c in (' ', '-', '_')).rstrip()
             
@@ -1377,7 +1396,7 @@ def download_task_file(task_id):
                 else:
                     ext = 'bin'
             
-            filename = f"{safe_filename}.{ext}"
+            filename = original_name or f"{safe_filename}{file_extension(file_type) if file_type else '.' + ext}"
             
             return {
                 'filename': filename,
@@ -1482,12 +1501,7 @@ def download_bzb_task(task_id):
             
             safe_filename = "".join(c for c in task_name if c.isalnum() or c in (' ', '-', '_')).rstrip()
             
-            if file_type:
-                ext = file_type.split('/')[-1].split(';')[0]
-            else:
-                ext = 'file'
-            
-            filename = f"{safe_filename}.{ext}"
+            filename = f"{safe_filename}{file_extension(file_type)}"
             
             return {
                 'filename': filename,
@@ -1551,12 +1565,7 @@ def download_visual_material(file_id):
             
             safe_filename = "".join(c for c in file_name if c.isalnum() or c in (' ', '-', '_')).rstrip()
             
-            if file_type:
-                ext = file_type.split('/')[-1].split(';')[0]
-            else:
-                ext = 'file'
-            
-            filename = f"{safe_filename}.{ext}"
+            filename = f"{safe_filename}{file_extension(file_type)}"
             
             return {
                 'filename': filename,
@@ -1658,7 +1667,7 @@ def save_unified_student_task(teacher_id, student_id, class_id, task_data):
         file_size = 0
         
         if task_file and hasattr(task_file, 'read'):
-            file_bytes = task_file.read()
+            file_bytes = task_file.getvalue()
             file_type = task_file.type
             file_name = task_file.name
             file_size = len(file_bytes)
